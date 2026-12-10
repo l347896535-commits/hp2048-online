@@ -54,3 +54,5 @@ npx wrangler@4 d1 create hp2048-online
 在 Actions 中运行 **Deploy HP2048 Online**。工作流会应用数据库迁移、发布 Worker，并检查排行榜接口、跨域配置和登录接口，再发布游戏页面。后续推送 `main` 时会重新执行同一流程。
 
 部署成功后，Actions 的 **Publish GitHub Pages** 步骤会给出页面地址。如果仓库建在 `l347896535-commits` 账号下，预计地址是 [新版魔法进化](https://l347896535-commits.github.io/hp2048-online/)。线上验收时注册一个测试账号，用两个设备确认存档恢复，再完成一局排行版检查榜单。
+
+如果通过 Wrangler 单独部署 Worker，可将仓库变量 `DEPLOY_WORKER` 设为 `false`，并设置 `HP2048_API`。此时 GitHub Actions 会验证已部署的 Worker 再发布页面。Worker 和 D1 的后续更新通过 Wrangler 发布。
