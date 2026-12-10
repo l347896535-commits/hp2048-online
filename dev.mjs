@@ -18,12 +18,21 @@ try {
 const database = new DatabaseSync(new URL('game.sqlite', directory));
 database.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
 database.exec(await readFile(new URL('./api/migrations/0001_game.sql', import.meta.url), 'utf8'));
-if (database.prepare('PRAGMA user_version').get().user_version < 2) {
-    const migration = await readFile(new URL('./api/migrations/0002_ranked_checkpoints.sql', import.meta.url), 'utf8');
-    database.exec(`BEGIN IMMEDIATE;
-        ${migration}
-        PRAGMA user_version = 2;
-        COMMIT;`);
+const migrations = ['0002_ranked_checkpoints.sql', '0003_ranked_best_path.sql'];
+for (const [index, name] of migrations.entries()) {
+    const version = index + 2;
+    const migration = await readFile(new URL('./api/migrations/' + name, import.meta.url), 'utf8');
+    database.exec('BEGIN IMMEDIATE');
+    try {
+        if (database.prepare('PRAGMA user_version').get().user_version < version) {
+            database.exec(migration);
+            database.exec(`PRAGMA user_version = ${version}`);
+        }
+        database.exec('COMMIT');
+    } catch (error) {
+        database.exec('ROLLBACK');
+        throw error;
+    }
 }
 
 const env = {

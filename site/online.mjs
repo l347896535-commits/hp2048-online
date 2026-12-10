@@ -6,6 +6,20 @@ const guestKey = 'hp2048-guest';
 const modeKey = 'hp2048-mode';
 const localHost = ['localhost', '127.0.0.1'].includes(location.hostname);
 const base = (window.HP2048_API || '').replace(/\/$/, '');
+const paths = {
+    dark: { label: '黑暗路线', first: '最伟大的黑魔王', title: '黑巫师' },
+    light: { label: '光明路线', first: '最伟大的白巫师', title: '白巫师' }
+};
+
+function pathAchievement(path, place) {
+    if (place === 1) return paths[path].first;
+    const digits = '零一二三四五六七八九';
+    const tens = Math.floor(place / 10);
+    const ones = place % 10;
+    const ordinal = tens === 0 ? digits[ones]
+        : (tens === 1 ? '' : digits[tens]) + '十' + (ones ? digits[ones] : '');
+    return `第${ordinal}伟大的${paths[path].title}`;
+}
 
 function readGuest() {
     try {
@@ -55,6 +69,7 @@ export class OnlineGame {
         });
         this.loadGuest();
         this.updateAccount();
+        void this.fetchLeaderboard().catch(() => {});
         if (!this.token) return;
         await this.transition(async () => {
             try {
@@ -290,7 +305,12 @@ export class OnlineGame {
         this.status('正在确认移动…');
         try {
             const before = this.rank.revision;
-            const data = await this.api('/ranked/move', { direction, revision: before });
+            const story = this.game.story();
+            const data = await this.api('/ranked/move', {
+                direction,
+                revision: before,
+                answers: story.stage === 'complete' ? story.answers : undefined
+            });
             this.rank = data;
             if (data.conflict) {
                 this.queuedDirection = null;
@@ -300,7 +320,10 @@ export class OnlineGame {
             } else if (data.revision !== before) {
                 this.game.displayRank(data, false);
                 this.changed();
-                if (data.game.over) this.status('本局成绩已结算 · 棋盘尚未存档');
+                if (data.game.over) {
+                    this.status('本局成绩已结算 · 棋盘尚未存档');
+                    void this.fetchLeaderboard().catch(() => {});
+                }
             } else {
                 this.status(this.dirty ? '尚未存档' : '点击存档保留当前棋盘');
             }
@@ -371,6 +394,17 @@ export class OnlineGame {
         });
     }
 
+    fetchLeaderboard() {
+        this.leaderboardRequest ??= this.api('/leaderboard').then(({ entries }) => {
+            const path = entries[0]?.path;
+            const theme = path === 'dark' || path === 'light' ? path : 'neutral';
+            this.leaderDialog.dataset.leaderTheme = theme;
+            this.game.gridContainer.dataset.leaderTheme = theme;
+            return entries;
+        }).finally(() => { this.leaderboardRequest = null; });
+        return this.leaderboardRequest;
+    }
+
     async showLeaderboard() {
         const list = get('leaderboard-entries');
         const message = get('leaderboard-message');
@@ -378,10 +412,31 @@ export class OnlineGame {
         message.textContent = '正在载入…';
         if (!this.leaderDialog.open) this.leaderDialog.showModal();
         try {
-            const { entries } = await this.api('/leaderboard');
-            const items = entries.map(({ name, score }) => {
+            const entries = await this.fetchLeaderboard();
+            const pathPlaces = { dark: 0, light: 0 };
+            const items = entries.map(({ name, score, path }, index) => {
+                const numberedPath = path === 'dark' || path === 'light';
                 const item = document.createElement('li');
-                item.textContent = name + ' · ' + score.toLocaleString('zh-CN');
+                item.className = 'leaderboard-entry';
+                if (numberedPath) item.dataset.path = path;
+                const position = document.createElement('span');
+                position.className = 'leaderboard-position';
+                position.textContent = String(index + 1);
+                const player = document.createElement('div');
+                player.className = 'leaderboard-player';
+                const playerName = document.createElement('strong');
+                playerName.textContent = name;
+                const achievement = document.createElement('span');
+                achievement.className = 'leaderboard-achievement';
+                achievement.textContent = numberedPath
+                    ? pathAchievement(path, ++pathPlaces[path])
+                    : '路线未记录';
+                if (numberedPath) achievement.title = paths[path].label;
+                player.append(playerName, achievement);
+                const points = document.createElement('strong');
+                points.className = 'leaderboard-points';
+                points.textContent = score.toLocaleString('zh-CN');
+                item.append(position, player, points);
                 return item;
             });
             list.replaceChildren(...items);

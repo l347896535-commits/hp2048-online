@@ -1,7 +1,7 @@
 import { directions, moveBoard, newBoard } from '../site/board.mjs';
 
 const encoder = new TextEncoder();
-const namePattern = /^(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{2,24}$/;
+const namePattern = /^(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{2,24}$/;
 const sessionLifetime = 7 * 24 * 60 * 60 * 1000;
 const hex = value => Array.from(new Uint8Array(value), byte => byte.toString(16).padStart(2, '0')).join('');
 const randomHex = size => hex(crypto.getRandomValues(new Uint8Array(size)));
@@ -44,7 +44,7 @@ async function authenticate(request, env, body, register) {
     }
     const { name, pin } = body;
     if (typeof name !== 'string' || !namePattern.test(name) || typeof pin !== 'string' || !/^\d{4}$/.test(pin)) {
-        throw new HttpError(400, '名称须为 2–24 位英文和数字且两者都要有，密码须为四位数字。');
+        throw new HttpError(400, '名称须为 2–24 位英文字母或数字，至少含一个字母。密码须为四位数字。');
     }
     const db = env.DB;
     const username = name.toLowerCase();
@@ -77,7 +77,7 @@ async function session(request, db, includeRank = false) {
     if (!match) throw new HttpError(401, '请先登录。');
     const tokenHash = await digest(match[1]);
     const user = await db.prepare(`
-        SELECT users.username, users.name${includeRank ? ', ranked.board, ranked.run_id, ranked.revision, ranked.story, ranked.story_revision, ranked.best, ranked.best_at' : ''}
+        SELECT users.username, users.name${includeRank ? ', ranked.board, ranked.revision, ranked.story, ranked.story_revision, ranked.best, ranked.best_at, ranked.best_path' : ''}
         FROM sessions JOIN users USING (username)
         ${includeRank ? 'LEFT JOIN ranked ON ranked.username = users.username' : ''}
         WHERE token_hash = ? AND expires > ?
@@ -117,16 +117,18 @@ async function rankAction(db, user, body, action, current = undefined) {
     const board = JSON.stringify(game);
     const best = current?.best ?? 0;
     const improved = game.over && game.score > best;
+    const bestPath = improved ? completedPath(body, current.story) : current?.best_path;
     let changed;
     if (current) {
         changed = await db.prepare(`
             UPDATE ranked SET run_id = ?1, board = ?2, revision = revision + 1,
                 story = CASE WHEN run_id = ?1 THEN story ELSE NULL END,
                 story_revision = CASE WHEN run_id = ?1 THEN story_revision ELSE 0 END,
-                story_write = CASE WHEN run_id = ?1 THEN story_write ELSE NULL END, best = ?, best_at = ?
+                story_write = CASE WHEN run_id = ?1 THEN story_write ELSE NULL END,
+                best = ?, best_at = ?, best_path = ?
             WHERE username = ? AND revision = ? RETURNING *
         `).bind(game.id, board, improved ? game.score : best,
-            improved ? Date.now() : current.best_at, user.username, body.revision).first();
+            improved ? Date.now() : current.best_at, bestPath, user.username, body.revision).first();
     } else {
         changed = await db.prepare(`
             INSERT INTO ranked(username, board, run_id, revision)
@@ -134,6 +136,16 @@ async function rankAction(db, user, body, action, current = undefined) {
         `).bind(user.username, board, game.id).first();
     }
     return changed ? rankView(changed) : { ...rankView(await getRank(db, user.username)), conflict: true };
+}
+
+function completedPath(body, savedStory) {
+    const story = savedStory ? JSON.parse(savedStory) : null;
+    const answers = body.answers ?? (story?.stage === 'complete' ? story.answers : null);
+    if (Array.isArray(answers) && answers.length === 3 &&
+        answers.every(answer => answer === 'dark' || answer === 'light')) {
+        return answers.filter(answer => answer === 'dark').length >= 2 ? 'dark' : 'light';
+    }
+    return 'light';
 }
 
 async function saveRankCheckpoint(db, user, body) {
@@ -230,7 +242,7 @@ async function dispatch(request, env, pathname) {
     const route = request.method + ' ' + pathname;
     if (route === 'GET /api/leaderboard') {
         const data = await db.prepare(`
-            SELECT users.name, ranked.best AS score
+            SELECT users.name, ranked.best AS score, ranked.best_path AS path
             FROM ranked JOIN users USING (username)
             WHERE ranked.best > 0 ORDER BY ranked.best DESC, ranked.best_at, ranked.username LIMIT 30
         `).all();
