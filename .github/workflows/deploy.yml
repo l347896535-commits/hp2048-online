@@ -31,7 +31,7 @@ jobs:
           REPO_OWNER: ${{ github.repository_owner }}
           DEPLOY_WORKER: ${{ vars.DEPLOY_WORKER }}
         run: |
-          for file in site/*.mjs site/*.js api/*.mjs dev.mjs; do
+          for file in site/*.mjs site/*.js api/*.mjs site-assets.mjs dev.mjs render.mjs; do
             node --check "$file" || exit
           done
           python3 - <<'PY'
@@ -95,6 +95,11 @@ jobs:
           status="$(curl --silent --show-error --max-time 15 -o /dev/null -w '%{http_code}' \
             -H "Origin: $origin" -H 'Content-Type: application/json' -d '{}' "$api/login")"
           test "$status" = 400
+
+      - name: Prepare separate game pages
+        run: |
+          cp site/game.html site/practice.html
+          mv site/game.html site/ranked.html
 
       - uses: actions/upload-pages-artifact@v4
         with:

@@ -4,6 +4,7 @@ import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';
 import worker from './api/worker.mjs';
+import { siteAsset } from './site-assets.mjs';
 
 const port = Number(process.env.HP2048_PORT ?? 8787);
 const directory = new URL('./.local/', import.meta.url);
@@ -63,12 +64,6 @@ const env = {
     }
 };
 
-const assets = new Map([
-    ['index.html', 'text/html; charset=utf-8'],
-    ['config.js', 'text/javascript; charset=utf-8'],
-    ...['board', 'game', 'online', 'questions'].map(name => [name + '.mjs', 'text/javascript; charset=utf-8'])
-]);
-
 const server = createServer(async (request, response) => {
     const url = new URL(request.url, `http://127.0.0.1:${port}`);
     try {
@@ -83,13 +78,13 @@ const server = createServer(async (request, response) => {
             response.end(Buffer.from(await result.arrayBuffer()));
             return;
         }
-        const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
-        if (!assets.has(file)) {
+        const asset = siteAsset(url.pathname);
+        if (!asset) {
             response.writeHead(404).end('Not found');
             return;
         }
-        const content = await readFile(new URL('site/' + file, import.meta.url));
-        response.writeHead(200, { 'Content-Type': assets.get(file) }).end(content);
+        const content = await readFile(new URL('site/' + asset.file, import.meta.url));
+        response.writeHead(200, { 'Content-Type': asset.type }).end(content);
     } catch (error) {
         console.error(error);
         response.writeHead(500).end('Server error');

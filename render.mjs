@@ -1,16 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
+import { siteAsset } from './site-assets.mjs';
 
 const port = Number(process.env.PORT ?? 8788);
 const origin = new URL(process.env.RENDER_EXTERNAL_URL ?? `http://localhost:${port}`).origin;
 const upstream = new URL(process.env.HP2048_UPSTREAM);
-const assets = new Map([
-    ['/index.html', 'text/html; charset=utf-8'],
-    ...['board', 'game', 'online', 'questions'].map(name => [
-        '/' + name + '.mjs', 'text/javascript; charset=utf-8'
-    ])
-]);
 
 async function proxy(request, response, url) {
     if (request.headers.origin && request.headers.origin !== origin) {
@@ -62,14 +57,13 @@ createServer(async (request, response) => {
             }).end('window.HP2048_API = window.location.origin;\n');
             return;
         }
-        const path = url.pathname === '/' ? '/index.html' : url.pathname;
-        const contentType = assets.get(path);
-        if (!contentType) {
+        const asset = siteAsset(url.pathname);
+        if (!asset) {
             response.writeHead(404).end();
             return;
         }
-        const body = await readFile(new URL('./site' + path, import.meta.url));
-        response.writeHead(200, { 'Content-Type': contentType }).end(body);
+        const body = await readFile(new URL('./site/' + asset.file, import.meta.url));
+        response.writeHead(200, { 'Content-Type': asset.type }).end(body);
     } catch {
         response.writeHead(502, {
             'Content-Type': 'application/json; charset=utf-8',

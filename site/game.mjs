@@ -1,6 +1,7 @@
 import { canMove, slide } from './board.mjs';
 import { extraEvents } from './questions.mjs';
-import { OnlineGame } from './online.mjs';
+import { OnlineGame, pageMode } from './online.mjs';
+import { tokenKey } from './account.mjs';
 
 // 创建星星背景
 function createStars() {
@@ -875,6 +876,10 @@ function validGrid(grid) {
             validCount(value) && (value === 0 || (value >= 2 && Number.isInteger(Math.log2(value))))));
 }
 
-const game = new HarryPotterGame();
-game.online = new OnlineGame(game);
-game.online.init();
+if (pageMode === 'ranked' && !sessionStorage.getItem(tokenKey)) {
+    location.replace('./index.html?play=ranked');
+} else {
+    const game = new HarryPotterGame();
+    game.online = new OnlineGame(game);
+    void game.online.init();
+}
