@@ -1,0 +1,111 @@
+name: Deploy HP2048 Online
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hp2048-online-production
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Prepare and check deployment settings
+        env:
+          D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
+          HP2048_API: ${{ vars.HP2048_API }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          for file in site/*.mjs site/*.js api/*.mjs dev.mjs; do
+            node --check "$file" || exit
+          done
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          database = os.environ['D1_DATABASE_ID']
+          api = os.environ['HP2048_API'].rstrip('/')
+          owner = os.environ['REPO_OWNER'].lower()
+          if not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', database) or not database.replace('-', '').strip('0'):
+              raise SystemExit('Set the D1_DATABASE_ID repository variable to the database UUID.')
+          if not re.fullmatch(r'https://hp2048-online-api\.[a-z0-9-]+\.workers\.dev', api):
+              raise SystemExit('Set HP2048_API to the HTTPS URL for hp2048-online-api on workers.dev.')
+          if not re.fullmatch(r'[a-z0-9-]+', owner):
+              raise SystemExit('Invalid GitHub repository owner.')
+
+          config = Path('wrangler.toml').read_text()
+          config = config.replace('00000000-0000-0000-0000-000000000000', database)
+          config = re.sub(r'^ALLOWED_ORIGINS = .*$', 'ALLOWED_ORIGINS = "https://' + owner + '.github.io"', config, flags=re.M)
+          Path('wrangler.toml').write_text(config)
+          Path('site/config.js').write_text('window.HP2048_API = ' + json.dumps(api) + ';\n')
+          PY
+
+      - name: Migrate and deploy Cloudflare Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          PIN_SECRET: ${{ secrets.PIN_SECRET }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          if [[ -z "$CLOUDFLARE_API_TOKEN" || -z "$CLOUDFLARE_ACCOUNT_ID" || ${#PIN_SECRET} -lt 32 ]]; then
+            echo 'Configure CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, and PIN_SECRET.'
+            exit 1
+          fi
+          umask 077
+          secret_dir="$(mktemp -d)"
+          secret_file="$secret_dir/secrets.json"
+          trap 'rm -f "$secret_file"; rmdir "$secret_dir"' EXIT
+          node --input-type=module -e 'process.stdout.write(JSON.stringify({PIN_SECRET:process.env.PIN_SECRET}))' > "$secret_file"
+          unset PIN_SECRET
+          npx --yes wrangler@4 d1 migrations apply DB --remote
+          npx --yes wrangler@4 deploy --secrets-file "$secret_file"
+
+      - name: Verify the Worker before publishing the page
+        env:
+          HP2048_API: ${{ vars.HP2048_API }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          api="${HP2048_API%/}/api"
+          origin="https://${REPO_OWNER,,}.github.io"
+          curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 15 \
+            -H "Origin: $origin" -D headers.txt -o leaderboard.json "$api/leaderboard"
+          jq --exit-status '.entries | type == "array"' leaderboard.json
+          tr -d '\r' < headers.txt | grep -Fix "access-control-allow-origin: $origin"
+          status="$(curl --silent --show-error --max-time 15 -o /dev/null -w '%{http_code}' \
+            -H "Origin: $origin" -H 'Content-Type: application/json' -d '{}' "$api/login")"
+          test "$status" = 400
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  pages:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

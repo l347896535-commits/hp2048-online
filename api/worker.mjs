@@ -1,0 +1,275 @@
+import { directions, moveBoard, newBoard } from '../site/board.mjs';
+
+const encoder = new TextEncoder();
+const namePattern = /^(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{2,24}$/;
+const sessionLifetime = 7 * 24 * 60 * 60 * 1000;
+const hex = value => Array.from(new Uint8Array(value), byte => byte.toString(16).padStart(2, '0')).join('');
+const randomHex = size => hex(crypto.getRandomValues(new Uint8Array(size)));
+const digest = async text => hex(await crypto.subtle.digest('SHA-256', encoder.encode(text)));
+
+class HttpError extends Error {
+    constructor(status, message) {
+        super(message);
+        this.status = status;
+    }
+}
+
+async function keyedHash(secret, text) {
+    const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    return hex(await crypto.subtle.sign('HMAC', key, encoder.encode(text)));
+}
+
+function equal(a, b) {
+    let difference = 0;
+    for (let i = 0; i < a.length; i++) difference |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    return a.length === b.length && difference === 0;
+}
+
+async function limit(db, key, max, milliseconds) {
+    const now = Date.now();
+    const row = await db.prepare(`
+        INSERT INTO limits VALUES (?, ?, 1)
+        ON CONFLICT(key) DO UPDATE SET
+            attempts = CASE WHEN until_at <= ? THEN 1 ELSE attempts + 1 END,
+            until_at = CASE WHEN until_at <= ? THEN excluded.until_at ELSE until_at END
+        WHERE until_at <= ? OR attempts < ?
+        RETURNING attempts
+    `).bind(key, now + milliseconds, now, now, now, max).first();
+    if (!row) throw new HttpError(429, '尝试次数过多，请稍后再试。');
+}
+
+async function authenticate(request, env, body, register) {
+    if (!env.PIN_SECRET || env.PIN_SECRET.length < 32) {
+        throw new HttpError(503, '账号服务尚未配置。');
+    }
+    const { name, pin } = body;
+    if (typeof name !== 'string' || !namePattern.test(name) || typeof pin !== 'string' || !/^\d{4}$/.test(pin)) {
+        throw new HttpError(400, '名称须为 2–24 位英文和数字且两者都要有，密码须为四位数字。');
+    }
+    const db = env.DB;
+    const username = name.toLowerCase();
+    const action = register ? 'register' : 'login';
+    const ip = request.headers.get('CF-Connecting-IP') ?? 'local';
+    const address = await keyedHash(env.PIN_SECRET, 'ip:' + ip);
+    await limit(db, action + ':ip:' + address, register ? 12 : 40, 15 * 60 * 1000);
+    if (register) {
+        const salt = randomHex(16);
+        const hash = await keyedHash(env.PIN_SECRET, `pin:${username}:${salt}:${pin}`);
+        const created = await db.prepare('INSERT INTO users VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING username')
+            .bind(username, name, salt, hash).first();
+        if (!created) throw new HttpError(409, '这个名称已被使用。');
+    } else {
+        await limit(db, 'login:name:' + username, 5, 30 * 60 * 1000);
+        const user = await db.prepare('SELECT * FROM users WHERE username = ?').bind(username).first();
+        const hash = await keyedHash(env.PIN_SECRET, `pin:${username}:${user?.salt ?? 'missing'}:${pin}`);
+        if (!user || !equal(hash, user.pin_digest)) throw new HttpError(401, '名称或密码不正确。');
+        await db.prepare('DELETE FROM limits WHERE key = ?').bind('login:name:' + username).run();
+    }
+    const token = randomHex(32);
+    const tokenHash = await digest(token);
+    await db.prepare('INSERT INTO sessions VALUES (?, ?, ?)').bind(tokenHash, username, Date.now() + sessionLifetime).run();
+    const user = await db.prepare('SELECT name FROM users WHERE username = ?').bind(username).first();
+    return { name: user.name, token };
+}
+
+async function session(request, db) {
+    const match = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/);
+    if (!match) throw new HttpError(401, '请先登录。');
+    const tokenHash = await digest(match[1]);
+    const user = await db.prepare(`
+        SELECT users.username, users.name FROM sessions JOIN users USING (username)
+        WHERE token_hash = ? AND expires > ?
+    `).bind(tokenHash, Date.now()).first();
+    if (!user) throw new HttpError(401, '登录已过期，请重新登录。');
+    return { ...user, tokenHash };
+}
+
+async function getRank(db, username) {
+    return db.prepare('SELECT * FROM ranked WHERE username = ?').bind(username).first();
+}
+
+function rankView(row) {
+    return {
+        game: row && JSON.parse(row.board),
+        revision: row?.revision ?? 0,
+        best: row?.best ?? 0,
+        storyRevision: row?.story_revision ?? 0,
+        story: row?.story ? JSON.parse(row.story) : null
+    };
+}
+
+async function rankAction(db, user, body, action) {
+    const current = await getRank(db, user.username);
+    if (body.revision !== (current?.revision ?? 0)) return { ...rankView(current), conflict: true };
+    const previous = current && JSON.parse(current.board);
+    let game;
+    if (action === 'start') {
+        game = newBoard();
+    } else {
+        if (!directions.includes(body.direction)) throw new HttpError(400, '无效的移动方向。');
+        if (!previous || previous.over) return rankView(current);
+        game = moveBoard(previous, body.direction);
+        if (!game) return rankView(current);
+    }
+
+    const board = JSON.stringify(game);
+    const best = current?.best ?? 0;
+    const improved = game.over && game.score > best;
+    let changed;
+    if (current) {
+        changed = await db.prepare(`
+            UPDATE ranked SET run_id = ?1, board = ?2, revision = revision + 1,
+                story = CASE WHEN run_id = ?1 THEN story ELSE NULL END,
+                story_revision = CASE WHEN run_id = ?1 THEN story_revision ELSE 0 END,
+                story_write = CASE WHEN run_id = ?1 THEN story_write ELSE NULL END, best = ?, best_at = ?
+            WHERE username = ? AND revision = ? RETURNING *
+        `).bind(game.id, board, improved ? game.score : best,
+            improved ? Date.now() : current.best_at, user.username, body.revision).first();
+    } else {
+        changed = await db.prepare(`
+            INSERT INTO ranked(username, board, run_id, revision)
+            VALUES (?, ?, ?, 1) ON CONFLICT DO NOTHING RETURNING *
+        `).bind(user.username, board, game.id).first();
+    }
+    return changed ? rankView(changed) : { ...rankView(await getRank(db, user.username)), conflict: true };
+}
+
+async function writeSave(db, user, body) {
+    if (!Number.isSafeInteger(body.revision) || body.revision < 0 || !object(body.state) ||
+        typeof body.writeId !== 'string' || !/^[a-f0-9-]{36}$/.test(body.writeId)) {
+        throw new HttpError(400, '存档格式不正确。');
+    }
+    const state = JSON.stringify(body.state);
+    let row;
+    if (body.revision === 0) {
+        row = await db.prepare('INSERT INTO practice VALUES (?, 1, ?, ?) ON CONFLICT DO NOTHING RETURNING revision')
+            .bind(user.username, state, body.writeId).first();
+    } else {
+        row = await db.prepare('UPDATE practice SET state = ?, write_id = ?, revision = revision + 1 WHERE username = ? AND revision = ? RETURNING revision')
+            .bind(state, body.writeId, user.username, body.revision).first();
+    }
+    if (!row) {
+        row = await db.prepare('SELECT revision FROM practice WHERE username = ? AND write_id = ?')
+            .bind(user.username, body.writeId).first();
+    }
+    if (!row) throw new HttpError(409, '此存档已在另一个页面更新，请重新载入存档。');
+    return row;
+}
+
+function object(value) {
+    return value && typeof value === 'object' && !Array.isArray(value);
+}
+
+async function readBody(request) {
+    const reader = request.body?.getReader();
+    if (!reader) throw new HttpError(400, '请求内容为空。');
+    const decoder = new TextDecoder();
+    let size = 0;
+    let raw = '';
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > 12_000) {
+            await reader.cancel();
+            throw new HttpError(413, '请求内容过长。');
+        }
+        raw += decoder.decode(value, { stream: true });
+    }
+    try {
+        const body = JSON.parse(raw + decoder.decode());
+        if (object(body)) return body;
+    } catch {
+        // Return the same message for invalid JSON and invalid root types.
+    }
+    throw new HttpError(400, '请求格式不正确。');
+}
+
+async function dispatch(request, env, pathname) {
+    const db = env.DB;
+    const route = request.method + ' ' + pathname;
+    if (route === 'GET /api/leaderboard') {
+        const data = await db.prepare(`
+            SELECT users.name, ranked.best AS score
+            FROM ranked JOIN users USING (username)
+            WHERE ranked.best > 0 ORDER BY ranked.best DESC, ranked.best_at, ranked.username LIMIT 30
+        `).all();
+        return { entries: data.results };
+    }
+    if (route === 'POST /api/register' || route === 'POST /api/login') {
+        return authenticate(request, env, await readBody(request), route.endsWith('register'));
+    }
+    const user = await session(request, db);
+    switch (route) {
+        case 'GET /api/me':
+            return { name: user.name };
+        case 'POST /api/logout':
+            await db.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(user.tokenHash).run();
+            return {};
+        case 'GET /api/ranked':
+            return rankView(await getRank(db, user.username));
+        case 'POST /api/ranked/start':
+        case 'POST /api/ranked/move':
+            return rankAction(db, user, await readBody(request), pathname.endsWith('/start') ? 'start' : 'move');
+        case 'POST /api/ranked/story': {
+            const { id, story, revision, writeId } = await readBody(request);
+            if (typeof id !== 'string' || !object(story) || !Number.isSafeInteger(revision) ||
+                typeof writeId !== 'string' || !/^[a-f0-9-]{36}$/.test(writeId)) {
+                throw new HttpError(400, '答题进度格式不正确。');
+            }
+            let changed = await db.prepare(`
+                UPDATE ranked SET story = ?, story_write = ?, story_revision = story_revision + 1
+                WHERE username = ? AND run_id = ? AND story_revision = ? RETURNING story_revision AS revision
+            `).bind(JSON.stringify(story), writeId, user.username, id, revision).first();
+            if (!changed) {
+                changed = await db.prepare(`
+                    SELECT story_revision AS revision FROM ranked WHERE username = ? AND run_id = ? AND story_write = ?
+                `).bind(user.username, id, writeId).first();
+            }
+            if (!changed) throw new HttpError(409, '排行对局的答题进度已在另一个页面更新。');
+            return changed;
+        }
+        case 'GET /api/practice': {
+            const row = await db.prepare('SELECT revision, state FROM practice WHERE username = ?').bind(user.username).first();
+            return row ? { revision: row.revision, state: JSON.parse(row.state) } : { revision: 0, state: null };
+        }
+        case 'POST /api/practice':
+            return writeSave(db, user, await readBody(request));
+        default:
+            throw new HttpError(404, '接口不存在。');
+    }
+}
+
+export default {
+    async fetch(request, env) {
+        const origin = request.headers.get('Origin');
+        const allowed = (env.ALLOWED_ORIGINS ?? '').split(',').map(value => value.trim());
+        const headers = new Headers({
+            'Cache-Control': 'no-store',
+            'Vary': 'Origin',
+            'X-Content-Type-Options': 'nosniff'
+        });
+        if (origin && !allowed.includes(origin)) {
+            return Response.json({ error: '来源未获授权。' }, { status: 403, headers });
+        }
+        if (origin) headers.set('Access-Control-Allow-Origin', origin);
+        if (request.method === 'OPTIONS') {
+            headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+            headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+            return new Response(null, { status: 204, headers });
+        }
+        try {
+            const data = await dispatch(request, env, new URL(request.url).pathname);
+            return Response.json(data, { headers });
+        } catch (error) {
+            if (!(error instanceof HttpError)) console.error(error);
+            return Response.json({ error: error.status ? error.message : '服务暂时不可用，请稍后重试。' },
+                { status: error.status ?? 500, headers });
+        }
+    },
+    async scheduled(_event, env) {
+        const now = Date.now();
+        await env.DB.prepare('DELETE FROM sessions WHERE expires <= ?').bind(now).run();
+        await env.DB.prepare('DELETE FROM limits WHERE until_at <= ?').bind(now).run();
+    }
+};

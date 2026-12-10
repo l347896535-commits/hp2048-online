@@ -1,0 +1,15 @@
+name = "hp2048-online-api"
+main = "api/worker.mjs"
+compatibility_date = "2026-12-01"
+
+[vars]
+ALLOWED_ORIGINS = "https://l347896535-commits.github.io"
+
+[triggers]
+crons = ["17 4 * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "hp2048-online"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "api/migrations"
