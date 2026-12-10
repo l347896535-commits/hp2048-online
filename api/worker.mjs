@@ -72,12 +72,14 @@ async function authenticate(request, env, body, register) {
     return { name: user.name, token };
 }
 
-async function session(request, db) {
+async function session(request, db, includeRank = false) {
     const match = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/);
     if (!match) throw new HttpError(401, '请先登录。');
     const tokenHash = await digest(match[1]);
     const user = await db.prepare(`
-        SELECT users.username, users.name FROM sessions JOIN users USING (username)
+        SELECT users.username, users.name${includeRank ? ', ranked.board, ranked.run_id, ranked.revision, ranked.story, ranked.story_revision, ranked.best, ranked.best_at' : ''}
+        FROM sessions JOIN users USING (username)
+        ${includeRank ? 'LEFT JOIN ranked ON ranked.username = users.username' : ''}
         WHERE token_hash = ? AND expires > ?
     `).bind(tokenHash, Date.now()).first();
     if (!user) throw new HttpError(401, '登录已过期，请重新登录。');
@@ -98,8 +100,8 @@ function rankView(row) {
     };
 }
 
-async function rankAction(db, user, body, action) {
-    const current = await getRank(db, user.username);
+async function rankAction(db, user, body, action, current = undefined) {
+    if (current === undefined) current = await getRank(db, user.username);
     if (body.revision !== (current?.revision ?? 0)) return { ...rankView(current), conflict: true };
     const previous = current && JSON.parse(current.board);
     let game;
@@ -132,6 +134,44 @@ async function rankAction(db, user, body, action) {
         `).bind(user.username, board, game.id).first();
     }
     return changed ? rankView(changed) : { ...rankView(await getRank(db, user.username)), conflict: true };
+}
+
+async function saveRankCheckpoint(db, user, body) {
+    const { revision, story, writeId } = body;
+    if (!Number.isSafeInteger(revision) || (story !== null && !object(story)) ||
+        typeof writeId !== 'string' || !/^[a-f0-9-]{36}$/.test(writeId)) {
+        throw new HttpError(400, '排行存档格式不正确。');
+    }
+    const saved = await db.prepare(`
+        INSERT INTO ranked_checkpoints (username, board, story, write_id)
+        SELECT username, board, ?, ? FROM ranked WHERE username = ? AND revision = ?
+        ON CONFLICT(username) DO UPDATE SET board = excluded.board, story = excluded.story, write_id = excluded.write_id
+        RETURNING write_id
+    `).bind(story === null ? null : JSON.stringify(story), writeId, user.username, revision).first();
+    if (!saved) {
+        const prior = await db.prepare('SELECT write_id FROM ranked_checkpoints WHERE username = ? AND write_id = ?')
+            .bind(user.username, writeId).first();
+        if (!prior) throw new HttpError(409, '排行棋盘已更新，请载入存档后再试。');
+    }
+    return { saved: true };
+}
+
+async function resumeRank(db, user) {
+    const restored = await db.prepare(`
+        UPDATE ranked SET
+            board = checkpoint.board,
+            run_id = json_extract(checkpoint.board, '$.id'),
+            story = checkpoint.story,
+            story_write = NULL,
+            story_revision = ranked.story_revision + 1,
+            revision = ranked.revision + 1
+        FROM ranked_checkpoints AS checkpoint
+        WHERE ranked.username = ? AND checkpoint.username = ranked.username
+        RETURNING *
+    `).bind(user.username).first();
+    if (restored) return rankView(restored);
+    const active = await getRank(db, user.username);
+    return rankAction(db, user, { revision: active?.revision ?? 0 }, 'start', active);
 }
 
 async function writeSave(db, user, body) {
@@ -199,7 +239,8 @@ async function dispatch(request, env, pathname) {
     if (route === 'POST /api/register' || route === 'POST /api/login') {
         return authenticate(request, env, await readBody(request), route.endsWith('register'));
     }
-    const user = await session(request, db);
+    const rankMove = route === 'POST /api/ranked/start' || route === 'POST /api/ranked/move';
+    const user = await session(request, db, rankMove);
     switch (route) {
         case 'GET /api/me':
             return { name: user.name };
@@ -208,9 +249,13 @@ async function dispatch(request, env, pathname) {
             return {};
         case 'GET /api/ranked':
             return rankView(await getRank(db, user.username));
+        case 'POST /api/ranked/resume':
+            return resumeRank(db, user);
+        case 'POST /api/ranked/save':
+            return saveRankCheckpoint(db, user, await readBody(request));
         case 'POST /api/ranked/start':
         case 'POST /api/ranked/move':
-            return rankAction(db, user, await readBody(request), pathname.endsWith('/start') ? 'start' : 'move');
+            return rankAction(db, user, await readBody(request), pathname.endsWith('/start') ? 'start' : 'move', user.board ? user : null);
         case 'POST /api/ranked/story': {
             const { id, story, revision, writeId } = await readBody(request);
             if (typeof id !== 'string' || !object(story) || !Number.isSafeInteger(revision) ||

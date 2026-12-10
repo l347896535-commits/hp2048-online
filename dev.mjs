@@ -18,6 +18,13 @@ try {
 const database = new DatabaseSync(new URL('game.sqlite', directory));
 database.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
 database.exec(await readFile(new URL('./api/migrations/0001_game.sql', import.meta.url), 'utf8'));
+if (database.prepare('PRAGMA user_version').get().user_version < 2) {
+    const migration = await readFile(new URL('./api/migrations/0002_ranked_checkpoints.sql', import.meta.url), 'utf8');
+    database.exec(`BEGIN IMMEDIATE;
+        ${migration}
+        PRAGMA user_version = 2;
+        COMMIT;`);
+}
 
 const env = {
     PIN_SECRET: await readFile(secretPath, 'utf8'),

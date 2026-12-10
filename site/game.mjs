@@ -741,7 +741,6 @@ class HarryPotterGame {
         this.scoreElement.textContent = this.score;
         if (this.mode === 'practice' && this.score > this.bestScore) {
             this.bestScore = this.score;
-            if (!this.online?.name) localStorage.setItem('bestScoreWizardMobile', this.bestScore);
             this.updateBestScore();
         }
     }

@@ -1181,7 +1181,8 @@
                 <button id="mode-ranked" type="button" aria-pressed="false">排行版</button>
             </div>
             <div id="online-status" role="status"></div>
-            <button id="retry-save" type="button" hidden>重试保存</button>
+            <button id="save-game" type="button">存档</button>
+            <button id="load-game" type="button">读档</button>
         </section>
         <div class="controls">
             <div class="game-message" id="game-message">滑动屏幕移动</div>
@@ -1261,7 +1262,7 @@
         <form id="account-form">
             <button type="button" class="dialog-close" id="close-account">关闭</button>
             <h2>玩家账号</h2>
-            <p>名称含英文字母和数字，2–24 位。登录后自动保存两种模式的对局。</p>
+            <p>名称含英文字母和数字，2–24 位。登录后点击存档，可在其他设备恢复进度。</p>
             <label>名称
                 <input name="name" autocomplete="username" required minlength="2" maxlength="24" autocapitalize="off" spellcheck="false">
             </label>

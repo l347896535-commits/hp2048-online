@@ -1,3 +1,5 @@
+import { slide } from './board.mjs';
+
 const get = id => document.getElementById(id);
 const tokenKey = 'hp2048-token';
 const guestKey = 'hp2048-guest';
@@ -22,12 +24,10 @@ export class OnlineGame {
         this.rankBusy = false;
         this.rank = null;
         this.practiceRevision = 0;
-        this.storyRevision = 0;
-        this.pending = null;
-        this.inFlight = null;
-        this.failed = null;
-        this.saving = null;
-        this.saveError = null;
+        this.editVersion = 0;
+        this.savedVersion = 0;
+        this.saveAttempt = null;
+        this.queuedDirection = null;
         this.authDialog = get('account-dialog');
         this.leaderDialog = get('leaderboard-dialog');
     }
@@ -46,10 +46,10 @@ export class OnlineGame {
         get('account-form').addEventListener('submit', event => this.auth(event));
         this.authDialog.addEventListener('cancel', event => { if (this.transitioning) event.preventDefault(); });
         get('logout').addEventListener('click', () => this.logout());
-        get('retry-save').addEventListener('click', () => this.retry());
-        window.addEventListener('online', () => { if (this.saveError && this.saveError.status !== 409) this.retry(); });
+        get('save-game').addEventListener('click', () => this.save());
+        get('load-game').addEventListener('click', () => this.load());
         window.addEventListener('beforeunload', event => {
-            if (!this.pending && !this.inFlight && !this.failed) return;
+            if (!this.dirty) return;
             event.preventDefault();
             event.returnValue = true;
         });
@@ -92,14 +92,20 @@ export class OnlineGame {
         get('account-name').textContent = this.name || '游客';
         get('open-account').hidden = Boolean(this.name);
         get('logout').hidden = !this.name;
-        this.status(this.name ? '正在载入云存档…' : '游客进度保存在本浏览器');
+        this.status(this.name ? '正在载入云存档…' : '点击存档将进度保存在本浏览器');
     }
 
-    setSaveError(error = null) {
-        this.saveError = error;
-        const button = get('retry-save');
-        button.hidden = !error;
-        button.textContent = error?.status === 409 ? '载入云存档' : '重试保存';
+    get dirty() {
+        return this.editVersion !== this.savedVersion;
+    }
+
+    canDiscard() {
+        return !this.dirty || window.confirm('当前进度尚未存档，确定继续？');
+    }
+
+    resetSaveState() {
+        this.savedVersion = this.editVersion;
+        this.saveAttempt = null;
     }
 
     async api(path, body) {
@@ -131,7 +137,7 @@ export class OnlineGame {
     async transition(action) {
         if (this.transitioning || this.rankBusy) return;
         this.transitioning = true;
-        const ids = ['mode-practice', 'mode-ranked', 'new-game', 'try-again', 'logout'];
+        const ids = ['mode-practice', 'mode-ranked', 'new-game', 'try-again', 'logout', 'save-game', 'load-game'];
         ids.forEach(id => { get(id).disabled = true; });
         try {
             await action();
@@ -152,6 +158,7 @@ export class OnlineGame {
 
     auth(event) {
         event.preventDefault();
+        if (!this.name && !this.canDiscard()) return;
         const fields = new FormData(event.currentTarget);
         const mode = this.requestedMode === 'ranked' ? 'ranked' : 'practice';
         const action = event.submitter?.value === 'register' ? '/register' : '/login';
@@ -161,15 +168,14 @@ export class OnlineGame {
             try {
                 const previousName = this.name;
                 const { name, token } = await this.api(action, { name: fields.get('name'), pin: fields.get('pin') });
-                if (previousName && previousName !== name) this.clearQueue();
                 this.token = token;
                 this.name = name;
                 sessionStorage.setItem(tokenKey, token);
                 this.updateAccount();
                 get('account-form').reset();
                 this.authDialog.close();
-                if (previousName === name && (this.failed || this.pending)) {
-                    await this.flush();
+                if (previousName === name && this.dirty && mode === this.game.mode && !this.accountLoadFailed) {
+                    this.status('已登录，当前进度尚未存档。');
                 } else {
                     try {
                         await this.enterMode(mode);
@@ -193,8 +199,7 @@ export class OnlineGame {
             return;
         }
         return this.transition(async () => {
-            await this.flush();
-            await this.enterMode(mode);
+            if (this.canDiscard()) await this.enterMode(mode);
         });
     }
 
@@ -206,21 +211,33 @@ export class OnlineGame {
             this.setMode(mode);
             this.game.restorePractice(data.state);
             this.accountLoadFailed = false;
-            if (!data.state) this.changed();
         } else {
-            let data = await this.api('/ranked');
-            if (!data.game) data = await this.api('/ranked/start', { revision: data.revision });
+            const data = await this.api('/ranked/resume', {});
             this.setMode(mode);
             this.rank = data;
             this.accountLoadFailed = false;
             this.restoreRank(data);
         }
-        if (!this.saving) this.status(mode === 'ranked' ? '云存档已同步 · 技能与悔棋停用' : '云存档已同步');
+        this.resetSaveState();
+        this.status(mode === 'ranked' ? '排行版 · 点击存档保留当前棋盘' : '点击存档保留当前进度');
+    }
+
+    load() {
+        return this.transition(async () => {
+            if (!this.canDiscard()) return;
+            if (this.name) {
+                await this.enterMode(this.game.mode);
+            } else {
+                this.loadGuest();
+                this.resetSaveState();
+                this.status('已载入本浏览器的进度');
+            }
+        });
     }
 
     async logout() {
         await this.transition(async () => {
-            await this.flush();
+            if (!this.canDiscard()) return;
             try {
                 await this.api('/logout', {});
             } catch (error) {
@@ -237,7 +254,7 @@ export class OnlineGame {
         this.token = '';
         this.rank = null;
         this.accountLoadFailed = false;
-        this.clearQueue();
+        this.resetSaveState();
         this.loadGuest();
         this.updateAccount();
     }
@@ -245,121 +262,113 @@ export class OnlineGame {
     restart() {
         if (this.accountLoadFailed) return this.chooseMode(this.game.mode);
         return this.transition(async () => {
+            if (!this.canDiscard()) return;
             if (this.game.mode === 'practice') {
                 this.game.newGame();
                 this.changed();
                 return;
             }
-            await this.flush();
             const data = await this.api('/ranked/start', { revision: this.rank.revision });
             this.rank = data;
             this.restoreRank(data);
-            this.status(data.conflict ? '已同步另一页面的对局，请再次点击重新开始。' : '新对局已保存');
+            this.resetSaveState();
+            if (!data.conflict) this.changed();
+            else this.status('已同步另一页面的对局，请再次点击重新开始。');
         });
     }
 
     async move(direction) {
-        if (this.rankBusy || this.transitioning || this.accountLoadFailed) return;
+        if (this.transitioning || this.accountLoadFailed || this.game.isPaused || this.game.gameOver) return;
+        if (this.rankBusy) {
+            this.queuedDirection = direction;
+            return;
+        }
+        if (!this.rank?.game || !slide(this.rank.game, direction)) return;
+
         this.rankBusy = true;
+        get('save-game').disabled = true;
+        this.status('正在确认移动…');
         try {
             const before = this.rank.revision;
             const data = await this.api('/ranked/move', { direction, revision: before });
             this.rank = data;
-            if (data.conflict) this.restoreRank(data);
-            else if (data.revision !== before) this.game.displayRank(data, false);
-            if (data.conflict) this.status('已同步另一页面的对局');
-            else if (!this.saveError && !this.saving) this.status(data.game.over ? '本局成绩已结算' : '云存档已保存 · 技能与悔棋停用');
+            if (data.conflict) {
+                this.queuedDirection = null;
+                this.restoreRank(data);
+                this.changed();
+                this.status('已同步另一页面的棋盘，点击存档保留进度。');
+            } else if (data.revision !== before) {
+                this.game.displayRank(data, false);
+                this.changed();
+                if (data.game.over) this.status('本局成绩已结算 · 棋盘尚未存档');
+            } else {
+                this.status(this.dirty ? '尚未存档' : '点击存档保留当前棋盘');
+            }
         } catch (error) {
+            this.queuedDirection = null;
             if (error.status === 401) {
                 this.openAccount('ranked', '登录已过期，请重新登录。');
             } else {
                 try {
-                    this.rank = await this.api('/ranked');
-                    this.restoreRank(this.rank);
-                    this.status('已重新同步云端棋盘');
+                    const latest = await this.api('/ranked');
+                    if (latest.revision !== this.rank.revision) {
+                        this.rank = latest;
+                        this.restoreRank(latest);
+                        this.changed();
+                    }
+                    this.status('已重新同步棋盘，请继续移动。');
                 } catch {
                     this.status(error.message);
                 }
             }
         } finally {
             this.rankBusy = false;
+            get('save-game').disabled = false;
         }
+        const next = this.queuedDirection;
+        this.queuedDirection = null;
+        if (next && !document.querySelector('dialog[open]')) void this.move(next);
     }
 
     restoreRank(data) {
-        this.storyRevision = data.storyRevision;
         this.game.displayRank(data, true);
     }
 
-    changed(storyOnly = false) {
+    changed() {
         if (this.accountLoadFailed) return;
-        if (!this.name) {
-            if (this.game.mode === 'practice') localStorage.setItem(guestKey, JSON.stringify(this.game.snapshot()));
-            return;
-        }
-        if (this.game.mode === 'ranked') {
-            if (!storyOnly) return;
-            this.pending = { path: '/ranked/story', data: { id: this.rank.game.id, story: structuredClone(this.game.story()), writeId: crypto.randomUUID() } };
-        } else {
-            this.pending = { path: '/practice', data: { state: structuredClone(this.game.snapshot()), writeId: crypto.randomUUID() } };
-        }
-        if (!this.saveError) this.startSaving();
+        this.editVersion++;
+        this.status('尚未存档');
     }
 
-    startSaving() {
-        if (this.saving || (!this.pending && !this.failed)) return;
-        this.saving = this.saveQueued().finally(() => { this.saving = null; });
-    }
-
-    async saveQueued() {
-        this.status('正在保存…');
-        while (this.pending || this.failed) {
-            const entry = this.failed || this.pending;
-            if (entry === this.pending) this.pending = null;
-            this.failed = null;
-            this.inFlight = entry;
-            const practice = entry.path === '/practice';
-            entry.data.revision ??= practice ? this.practiceRevision : this.storyRevision;
-            try {
-                const result = await this.api(entry.path, entry.data);
-                if (practice) this.practiceRevision = result.revision;
-                else this.storyRevision = result.revision;
-            } catch (error) {
-                this.failed = entry;
-                this.setSaveError(error);
-                this.status(error.message);
-                return;
-            } finally {
-                this.inFlight = null;
-            }
-        }
-        this.setSaveError();
-        this.status(this.game.mode === 'ranked' ? '云存档已保存 · 技能与悔棋停用' : '云存档已保存');
-    }
-
-    async flush() {
-        if (this.saveError?.status === 409) throw this.saveError;
-        if (!this.saving) this.startSaving();
-        if (this.saving) await this.saving;
-        if (this.saveError) throw this.saveError;
-    }
-
-    async retry() {
+    save() {
         return this.transition(async () => {
-            if (this.saveError?.status === 409) {
-                if (!window.confirm('载入云存档会舍弃此页面未保存的进度。继续吗？')) return;
-                await this.enterMode(this.game.mode);
-                this.clearQueue();
+            if (this.accountLoadFailed) return;
+            const version = this.editVersion;
+            if (!this.name) {
+                localStorage.setItem(guestKey, JSON.stringify(this.game.snapshot()));
+                this.savedVersion = version;
+                this.status('已保存到本浏览器');
                 return;
             }
-            await this.flush();
-        });
-    }
 
-    clearQueue() {
-        this.pending = null;
-        this.failed = null;
-        this.setSaveError();
+            const ranked = this.game.mode === 'ranked';
+            const attempt = this.saveAttempt ?? {
+                version,
+                body: {
+                    ...(ranked
+                        ? { revision: this.rank.revision, story: structuredClone(this.game.story()) }
+                        : { revision: this.practiceRevision, state: structuredClone(this.game.snapshot()) }),
+                    writeId: crypto.randomUUID()
+                }
+            };
+            this.saveAttempt = attempt;
+            this.status('正在保存…');
+            const result = await this.api(ranked ? '/ranked/save' : '/practice', attempt.body);
+            if (!ranked) this.practiceRevision = result.revision;
+            this.savedVersion = attempt.version;
+            this.saveAttempt = null;
+            this.status(this.dirty ? '上一次存档已确认，当前进度尚未存档' : '云存档已保存');
+        });
     }
 
     async showLeaderboard() {
