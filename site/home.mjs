@@ -16,7 +16,7 @@ function showAccount(name = '') {
 
 function openAccount(ranked = false) {
     goToRanked = ranked;
-    get('account-message').textContent = ranked ? '登录后即可进入排行版。' : '';
+    get('account-message').textContent = ranked ? '登录后即可进入竞技场版。' : '';
     if (!dialog.open) dialog.showModal();
 }
 

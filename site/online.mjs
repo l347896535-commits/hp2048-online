@@ -97,7 +97,7 @@ export class OnlineGame {
     setMode(mode) {
         this.game.mode = mode;
         this.game.gridContainer.closest('.game-container').classList.toggle('ranked-mode', mode === 'ranked');
-        const heading = mode === 'ranked' ? '排行版' : '金手指版';
+        const heading = mode === 'ranked' ? '竞技场版' : '金手指版';
         get('mode-title').textContent = heading;
         document.title = `魔法进化 · ${heading}`;
     }
@@ -206,7 +206,7 @@ export class OnlineGame {
             this.game.gridContainer.dataset.rankReady = 'true';
         }
         this.resetSaveState();
-        this.status(mode === 'ranked' ? '排行版 · 点击存档保留当前棋盘' : '点击存档保留当前进度');
+        this.status(mode === 'ranked' ? '竞技场版 · 点击存档保留当前棋盘' : '点击存档保留当前进度');
     }
 
     load() {

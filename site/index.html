@@ -79,8 +79,16 @@
         #home-status { margin: 0; color: #d8c9f3; text-align: right; }
         #home-status:empty, #account-message:empty { display: none; }
         @media (max-width: 620px) {
-            .portals { grid-template-columns: 1fr; }
-            .hall-title { margin-top: 21px; }
+            .hall { width: calc(100% - 28px); padding-block: 12px 16px; }
+            .hall-header { min-height: 40px; font-size: 14px; }
+            .hall-header button { min-height: 40px; padding: 6px 12px; }
+            .hall-title { margin: 12px 0 14px; font-size: clamp(30px, 8vw, 36px); }
+            .portals { grid-template-columns: 1fr; gap: 8px; }
+            .portal { gap: 7px; padding: 11px 13px; }
+            .portal h2 { font-size: 20px; }
+            .portal p:not(.portal-note) { font-size: 14px; line-height: 1.5; }
+            .portal-note { font-size: 12px; line-height: 1.4; }
+            .mode-link { min-height: 44px; padding: 9px 12px; font-size: 14px; }
         }
     </style>
 </head>
@@ -96,14 +104,14 @@
         <nav class="portals" aria-label="选择游戏版本">
             <section class="portal">
                 <h2>金手指版</h2>
-                <p>你生来便能拨动时间，施展呼神护卫，也早已掌握阿瓦达索命。棋局即使陷入绝境，只要你不愿收起魔杖，这场魔法冒险就没有终章。</p>
+                <p>你生来便能拨动时间，施展呼神护卫与阿瓦达索命。只要你不愿收起魔杖，这场冒险就没有终章。</p>
                 <a class="mode-link" href="./practice.html">进入金手指版</a>
                 <p class="portal-note">游客可直接试玩，登录后可跨设备恢复存档。</p>
             </section>
             <section class="portal">
-                <h2>排行版</h2>
-                <p>巫师排行榜等你应战。比试只比走棋，禁用悔棋和所有咒语。榜首易主时，登顶者所走的光明或黑暗路线，将改变所有排行版玩家的棋盘配色。</p>
-                <a class="mode-link" id="enter-ranked" href="./ranked.html">进入排行版</a>
+                <h2>竞技场版</h2>
+                <p>巫师竞技场等你应战。这里禁用悔棋与咒语，唯有走棋见高下。榜首的光明或黑暗路线，将改变竞技场的棋盘配色。</p>
+                <a class="mode-link" id="enter-ranked" href="./ranked.html">进入竞技场版</a>
                 <p class="portal-note">登录后参赛，对局结束自动结算成绩。</p>
             </section>
         </nav>
