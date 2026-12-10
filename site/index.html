@@ -1088,6 +1088,14 @@
         .online-row { justify-content: space-between; }
         .game-modes { margin-top: 8px; }
         .game-modes > button { flex: 1; }
+        .save-actions {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 6px;
+            margin-top: 8px;
+        }
+        .save-actions button { white-space: nowrap; }
+        .save-actions #save-game { background: #f2d37e; border-color: #f2d37e; color: #241731; }
         .online-panel button, .online-dialog button {
             border: 1px solid #716090;
             background: #302745;
@@ -1261,15 +1269,15 @@
                 <button id="mode-ranked" type="button" aria-pressed="false">排行版</button>
             </div>
             <div id="online-status" role="status"></div>
-            <button id="save-game" type="button">存档</button>
-            <button id="load-game" type="button">读档</button>
+            <div class="save-actions" role="group" aria-label="对局操作">
+                <button id="load-game" type="button">读档</button>
+                <button id="save-game" type="button">存档</button>
+                <button id="new-game" type="button">重新开始</button>
+            </div>
         </section>
         <div class="controls">
             <div class="game-message" id="game-message">滑动屏幕移动</div>
-            <div style="display: flex; gap: 6px;">
-                <button class="undo-btn" id="undo-btn" disabled>↶ 悔棋</button>
-                <button class="new-game-btn" id="new-game">重新开始</button>
-            </div>
+            <button class="undo-btn" id="undo-btn" disabled>↶ 悔棋</button>
         </div>
         <div class="grid-container" id="grid-container">
             <div class="grid" id="grid"></div>

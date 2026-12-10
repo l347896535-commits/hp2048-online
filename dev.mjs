@@ -39,11 +39,23 @@ const env = {
     PIN_SECRET: await readFile(secretPath, 'utf8'),
     ALLOWED_ORIGINS: ['localhost', '127.0.0.1'].map(host => `http://${host}:${port}`).join(','),
     DB: {
+        batch(statements) {
+            database.exec('BEGIN IMMEDIATE');
+            try {
+                const results = [];
+                for (const statement of statements) results.push(statement.all());
+                database.exec('COMMIT');
+                return results;
+            } catch (error) {
+                database.exec('ROLLBACK');
+                throw error;
+            }
+        },
         prepare(sql) {
             const statement = database.prepare(sql);
             const bind = (...args) => ({
                 first: async () => statement.get(...args) ?? null,
-                all: async () => ({ results: statement.all(...args) }),
+                all: () => ({ results: statement.all(...args) }),
                 run: async () => statement.run(...args)
             });
             return { ...bind(), bind };

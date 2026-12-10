@@ -1,4 +1,4 @@
-import { slide } from './board.mjs';
+import { directions, moveBoard } from './board.mjs';
 
 const get = id => document.getElementById(id);
 const tokenKey = 'hp2048-token';
@@ -35,13 +35,12 @@ export class OnlineGame {
         this.name = '';
         this.token = sessionStorage.getItem(tokenKey) || '';
         this.transitioning = false;
-        this.rankBusy = false;
         this.rank = null;
+        this.rankMoves = '';
         this.practiceRevision = 0;
         this.editVersion = 0;
         this.savedVersion = 0;
         this.saveAttempt = null;
-        this.queuedDirection = null;
         this.authDialog = get('account-dialog');
         this.leaderDialog = get('leaderboard-dialog');
     }
@@ -150,7 +149,7 @@ export class OnlineGame {
     }
 
     async transition(action) {
-        if (this.transitioning || this.rankBusy) return;
+        if (this.transitioning) return;
         this.transitioning = true;
         const ids = ['mode-practice', 'mode-ranked', 'new-game', 'try-again', 'logout', 'save-game', 'load-game'];
         ids.forEach(id => { get(id).disabled = true; });
@@ -268,6 +267,7 @@ export class OnlineGame {
         this.name = '';
         this.token = '';
         this.rank = null;
+        this.rankMoves = '';
         this.accountLoadFailed = false;
         this.resetSaveState();
         this.loadGuest();
@@ -292,68 +292,23 @@ export class OnlineGame {
         });
     }
 
-    async move(direction) {
-        if (this.transitioning || this.accountLoadFailed || this.game.isPaused || this.game.gameOver) return;
-        if (this.rankBusy) {
-            this.queuedDirection = direction;
+    move(direction) {
+        if (this.blocked || this.game.isPaused || !this.rank?.game || this.rank.game.over) return;
+        if (this.rankMoves.length >= 5000) {
+            this.status('请先存档，再继续走棋。');
             return;
         }
-        if (!this.rank?.game || !slide(this.rank.game, direction)) return;
-
-        this.rankBusy = true;
-        get('save-game').disabled = true;
-        this.status('正在确认移动…');
-        try {
-            const before = this.rank.revision;
-            const story = this.game.story();
-            const data = await this.api('/ranked/move', {
-                direction,
-                revision: before,
-                answers: story.stage === 'complete' ? story.answers : undefined
-            });
-            this.rank = data;
-            if (data.conflict) {
-                this.queuedDirection = null;
-                this.restoreRank(data);
-                this.changed();
-                this.status('已同步另一页面的棋盘，点击存档保留进度。');
-            } else if (data.revision !== before) {
-                this.game.displayRank(data, false);
-                this.changed();
-                if (data.game.over) {
-                    this.status('本局成绩已结算 · 棋盘尚未存档');
-                    void this.fetchLeaderboard().catch(() => {});
-                }
-            } else {
-                this.status(this.dirty ? '尚未存档' : '点击存档保留当前棋盘');
-            }
-        } catch (error) {
-            this.queuedDirection = null;
-            if (error.status === 401) {
-                this.openAccount('ranked', '登录已过期，请重新登录。');
-            } else {
-                try {
-                    const latest = await this.api('/ranked');
-                    if (latest.revision !== this.rank.revision) {
-                        this.rank = latest;
-                        this.restoreRank(latest);
-                        this.changed();
-                    }
-                    this.status('已重新同步棋盘，请继续移动。');
-                } catch {
-                    this.status(error.message);
-                }
-            }
-        } finally {
-            this.rankBusy = false;
-            get('save-game').disabled = false;
-        }
-        const next = this.queuedDirection;
-        this.queuedDirection = null;
-        if (next && !document.querySelector('dialog[open]')) void this.move(next);
+        const game = moveBoard(this.rank.game, direction);
+        if (!game) return;
+        this.rankMoves += directions.indexOf(direction);
+        this.rank = { ...this.rank, game };
+        this.game.displayRank(this.rank, false);
+        this.changed();
+        if (game.over) this.status('对局已结束 · 点击存档结算排行成绩');
     }
 
     restoreRank(data) {
+        this.rankMoves = '';
         this.game.displayRank(data, true);
     }
 
@@ -379,7 +334,7 @@ export class OnlineGame {
                 version,
                 body: {
                     ...(ranked
-                        ? { revision: this.rank.revision, story: structuredClone(this.game.story()) }
+                        ? { revision: this.rank.revision, moves: this.rankMoves, story: structuredClone(this.game.story()) }
                         : { revision: this.practiceRevision, state: structuredClone(this.game.snapshot()) }),
                     writeId: crypto.randomUUID()
                 }
@@ -387,7 +342,15 @@ export class OnlineGame {
             this.saveAttempt = attempt;
             this.status('正在保存…');
             const result = await this.api(ranked ? '/ranked/save' : '/practice', attempt.body);
-            if (!ranked) this.practiceRevision = result.revision;
+            if (ranked) {
+                this.rankMoves = this.rankMoves.slice(attempt.body.moves.length);
+                this.rank = { ...this.rank, revision: result.revision, best: result.best };
+                this.game.bestScore = result.best;
+                this.game.updateBestScore();
+                if (this.rank.game.over && !this.rankMoves) void this.fetchLeaderboard().catch(() => {});
+            } else {
+                this.practiceRevision = result.revision;
+            }
             this.savedVersion = attempt.version;
             this.saveAttempt = null;
             this.status(this.dirty ? '上一次存档已确认，当前进度尚未存档' : '云存档已保存');

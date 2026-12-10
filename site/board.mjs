@@ -1,14 +1,19 @@
 export const directions = ['left', 'right', 'up', 'down'];
 
-function random() {
-    return crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32;
+function seed(id) {
+    let state = 2166136261;
+    for (const character of id) state = Math.imul(state ^ character.charCodeAt(0), 16777619);
+    return state >>> 0;
 }
 
-function spawn(grid) {
+function spawn(grid, state) {
     const empty = grid.flatMap((row, r) => row.flatMap((value, c) => value ? [] : [[r, c]]));
-    if (!empty.length) return;
-    const [r, c] = empty[Math.floor(random() * empty.length)];
-    grid[r][c] = random() < 0.9 ? 2 : 4;
+    if (!empty.length) return state;
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    const [r, c] = empty[Math.floor(state / 2 ** 32 * empty.length)];
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    grid[r][c] = state / 2 ** 32 < 0.9 ? 2 : 4;
+    return state;
 }
 
 export function canMove(grid) {
@@ -18,9 +23,9 @@ export function canMove(grid) {
 
 export function newBoard() {
     const grid = Array.from({ length: 4 }, () => Array(4).fill(0));
-    spawn(grid);
-    spawn(grid);
-    return { id: crypto.randomUUID(), grid, score: 0, over: false };
+    const id = crypto.randomUUID();
+    const rng = spawn(grid, spawn(grid, seed(id)));
+    return { id, grid, score: 0, over: false, rng };
 }
 
 export function slide(game, direction) {
@@ -33,15 +38,18 @@ export function slide(game, direction) {
         const cells = indices.map(index => vertical ? [index, line] : [line, index]);
         const tiles = cells.map(([r, c]) => grid[r][c]).filter(Boolean);
         const merged = [];
-        for (let i = 0; i < tiles.length; i++) {
-            if (tiles[i] === tiles[i + 1]) {
-                const value = tiles[i] * 2;
-                merged.push(value);
-                score += value;
-                i++;
+        for (let start = 0; start < tiles.length;) {
+            let end = start + 1;
+            while (end < tiles.length && tiles[end] === tiles[start]) end++;
+            const count = end - start;
+            if (count === 1) {
+                merged.push(tiles[start]);
             } else {
-                merged.push(tiles[i]);
+                const value = tiles[start] * 2;
+                for (let i = 1; i < count; i++) merged.push(value);
+                score += value * (count - 1);
             }
+            start = end;
         }
         cells.forEach(([r, c], i) => { grid[r][c] = merged[i] ?? 0; });
     }
@@ -52,6 +60,6 @@ export function slide(game, direction) {
 export function moveBoard(game, direction) {
     const next = slide(game, direction);
     if (!next) return null;
-    spawn(next.grid);
-    return { id: game.id, ...next, over: !canMove(next.grid) };
+    const rng = spawn(next.grid, game.rng ?? seed(game.id));
+    return { id: game.id, ...next, over: !canMove(next.grid), rng };
 }
