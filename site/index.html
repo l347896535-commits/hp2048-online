@@ -1095,7 +1095,6 @@
             margin-top: 8px;
         }
         .save-actions button { white-space: nowrap; }
-        .save-actions #save-game { background: #f2d37e; border-color: #f2d37e; color: #241731; }
         .online-panel button, .online-dialog button {
             border: 1px solid #716090;
             background: #302745;
@@ -1113,6 +1112,14 @@
             font-weight: 700;
         }
         .online-panel button:disabled, .online-dialog button:disabled { opacity: .65; cursor: wait; }
+        .online-panel .save-actions .new-game-btn {
+            background: linear-gradient(145deg, #7c3aed, #5b21b6);
+            border-color: #ffd700;
+            color: #ffd700;
+        }
+        .online-panel .save-actions .new-game-btn:active {
+            background: linear-gradient(145deg, #6d28d9, #5b21b6);
+        }
         .ranked-mode #undo-btn,
         .ranked-mode .revive-buttons, .ranked-mode .revive-stats { display: none; }
         #online-status { margin-top: 5px; color: #d8c9f3; min-height: 1.45em; }
@@ -1226,6 +1233,12 @@
             border-color: var(--leader-line);
             background: linear-gradient(145deg, var(--leader-glow), var(--leader-bg));
         }
+        .grid-container[data-leader-theme="light"] {
+            --leader-bg: #49433e;
+            --leader-glow: #6a5e54;
+            --leader-line: #877768;
+            --leader-row: #625750;
+        }
         .grid-container[data-leader-theme="dark"] .cell[data-value="0"],
         .grid-container[data-leader-theme="light"] .cell[data-value="0"] {
             border-color: var(--leader-line);
@@ -1272,8 +1285,9 @@
             <div class="save-actions" role="group" aria-label="对局操作">
                 <button id="load-game" type="button">读档</button>
                 <button id="save-game" type="button">存档</button>
-                <button id="new-game" type="button">重新开始</button>
+                <button class="new-game-btn" id="new-game" type="button">重新开始</button>
             </div>
+            <button id="retry-finish" type="button" hidden>重试结算</button>
         </section>
         <div class="controls">
             <div class="game-message" id="game-message">滑动屏幕移动</div>

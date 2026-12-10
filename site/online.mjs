@@ -41,6 +41,7 @@ export class OnlineGame {
         this.editVersion = 0;
         this.savedVersion = 0;
         this.saveAttempt = null;
+        this.finishAttempt = null;
         this.authDialog = get('account-dialog');
         this.leaderDialog = get('leaderboard-dialog');
     }
@@ -61,6 +62,10 @@ export class OnlineGame {
         get('logout').addEventListener('click', () => this.logout());
         get('save-game').addEventListener('click', () => this.save());
         get('load-game').addEventListener('click', () => this.load());
+        get('retry-finish').addEventListener('click', () => this.finish());
+        window.addEventListener('online', () => {
+            if (!get('retry-finish').hidden) void this.finish();
+        });
         window.addEventListener('beforeunload', event => {
             if (!this.dirty) return;
             event.preventDefault();
@@ -120,6 +125,8 @@ export class OnlineGame {
     resetSaveState() {
         this.savedVersion = this.editVersion;
         this.saveAttempt = null;
+        this.finishAttempt = null;
+        get('retry-finish').hidden = true;
     }
 
     async api(path, body) {
@@ -304,7 +311,7 @@ export class OnlineGame {
         this.rank = { ...this.rank, game };
         this.game.displayRank(this.rank, false);
         this.changed();
-        if (game.over) this.status('对局已结束 · 点击存档结算排行成绩');
+        if (game.over) void this.finish();
     }
 
     restoreRank(data) {
@@ -316,6 +323,46 @@ export class OnlineGame {
         if (this.accountLoadFailed) return;
         this.editVersion++;
         this.status('尚未存档');
+    }
+
+    applyRankCommit(result, moveCount) {
+        this.rankMoves = this.rankMoves.slice(moveCount);
+        this.rank = { ...this.rank, revision: result.revision, best: result.best };
+        this.game.bestScore = result.best;
+        this.game.updateBestScore();
+        if (this.rank.game.over && !this.rankMoves) void this.fetchLeaderboard().catch(() => {});
+    }
+
+    finish() {
+        return this.transition(async () => {
+            if (!this.rank?.game.over || this.game.mode !== 'ranked') return;
+            const retry = get('retry-finish');
+            retry.hidden = true;
+            this.status('正在结算排行成绩…');
+            try {
+                if (this.saveAttempt) {
+                    const pending = this.saveAttempt;
+                    const saved = await this.api('/ranked/save', pending.body);
+                    this.applyRankCommit(saved, pending.body.moves.length);
+                    this.savedVersion = pending.version;
+                    this.saveAttempt = null;
+                }
+                const attempt = this.finishAttempt ?? {
+                    revision: this.rank.revision,
+                    moves: this.rankMoves,
+                    story: structuredClone(this.game.story()),
+                    writeId: crypto.randomUUID()
+                };
+                this.finishAttempt = attempt;
+                const result = await this.api('/ranked/finish', attempt);
+                this.applyRankCommit(result, attempt.moves.length);
+                this.finishAttempt = null;
+                this.status('排行成绩已结算 · 棋盘尚未存档');
+            } catch (error) {
+                retry.hidden = false;
+                throw error;
+            }
+        });
     }
 
     save() {
@@ -343,11 +390,11 @@ export class OnlineGame {
             this.status('正在保存…');
             const result = await this.api(ranked ? '/ranked/save' : '/practice', attempt.body);
             if (ranked) {
-                this.rankMoves = this.rankMoves.slice(attempt.body.moves.length);
-                this.rank = { ...this.rank, revision: result.revision, best: result.best };
-                this.game.bestScore = result.best;
-                this.game.updateBestScore();
-                if (this.rank.game.over && !this.rankMoves) void this.fetchLeaderboard().catch(() => {});
+                this.applyRankCommit(result, attempt.body.moves.length);
+                if (this.rank.game.over && !this.rankMoves) {
+                    this.finishAttempt = null;
+                    get('retry-finish').hidden = true;
+                }
             } else {
                 this.practiceRevision = result.revision;
             }

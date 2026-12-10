@@ -148,13 +148,13 @@ function completedPath(body, savedStory) {
     return 'light';
 }
 
-async function saveRankCheckpoint(db, user, body) {
+async function saveRankCheckpoint(db, user, body, finish = false) {
     const { revision, story, writeId } = body;
     if (!Number.isSafeInteger(revision) || (story !== null && !object(story)) ||
         typeof writeId !== 'string' || !/^[a-f0-9-]{36}$/.test(writeId)) {
         throw new HttpError(400, '排行存档格式不正确。');
     }
-    if (body.moves !== undefined) return saveRankMoves(db, user, body);
+    if (finish || body.moves !== undefined) return saveRankMoves(db, user, body, finish);
     const saved = await db.prepare(`
         INSERT INTO ranked_checkpoints (username, board, story, write_id)
         SELECT username, board, ?, ? FROM ranked WHERE username = ? AND revision = ?
@@ -169,14 +169,16 @@ async function saveRankCheckpoint(db, user, body) {
     return { saved: true };
 }
 
-async function saveRankMoves(db, user, { revision, story, writeId, moves }) {
+async function saveRankMoves(db, user, { revision, story, writeId, moves }, finish) {
     if (typeof moves !== 'string' || moves.length > 5000 || /[^0-3]/.test(moves)) {
         throw new HttpError(400, '排行走棋记录格式不正确。');
     }
     const current = await getRank(db, user.username);
     if (current?.revision !== revision) {
-        const prior = await db.prepare('SELECT write_id FROM ranked_checkpoints WHERE username = ? AND write_id = ?')
-            .bind(user.username, writeId).first();
+        const prior = finish
+            ? current?.story_write === writeId
+            : await db.prepare('SELECT write_id FROM ranked_checkpoints WHERE username = ? AND write_id = ?')
+                .bind(user.username, writeId).first();
         if (prior) return { saved: true, revision: revision + 1, best: current.best };
         throw new HttpError(409, '排行棋盘已更新，请载入存档后再试。');
     }
@@ -187,18 +189,24 @@ async function saveRankMoves(db, user, { revision, story, writeId, moves }) {
         if (!next) throw new HttpError(400, '走棋记录与存档不符，请重新读档。');
         game = next;
     }
+    if (finish && !game.over) throw new HttpError(400, '排行对局尚未结束。');
     const savedStory = story === null ? null : JSON.stringify(story);
     const improved = game.over && game.score > current.best;
     const best = improved ? game.score : current.best;
-    const [updated] = await db.batch([
-        db.prepare(`
+    const update = db.prepare(`
             UPDATE ranked SET board = ?, revision = revision + 1, story = ?, story_write = ?,
                 story_revision = story_revision + 1, best = ?, best_at = ?, best_path = ?
             WHERE username = ? AND revision = ?
             RETURNING revision
         `).bind(JSON.stringify(game), savedStory, writeId, best,
             improved ? Date.now() : current.best_at,
-            improved ? completedPath({}, savedStory) : current.best_path, user.username, revision),
+            improved ? completedPath({}, savedStory) : current.best_path, user.username, revision);
+    if (finish) {
+        if (!await update.first()) throw new HttpError(409, '排行棋盘已更新，成绩未能结算。');
+        return { revision: revision + 1, best };
+    }
+    const [updated] = await db.batch([
+        update,
         db.prepare(`
             INSERT INTO ranked_checkpoints (username, board, story, write_id)
             SELECT username, board, story, story_write FROM ranked WHERE username = ? AND story_write = ?
@@ -306,6 +314,8 @@ async function dispatch(request, env, pathname) {
             return resumeRank(db, user);
         case 'POST /api/ranked/save':
             return saveRankCheckpoint(db, user, await readBody(request));
+        case 'POST /api/ranked/finish':
+            return saveRankCheckpoint(db, user, await readBody(request), true);
         case 'POST /api/ranked/start':
         case 'POST /api/ranked/move':
             return rankAction(db, user, await readBody(request), pathname.endsWith('/start') ? 'start' : 'move', user.board ? user : null);
