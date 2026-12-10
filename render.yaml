@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: hp2048-online
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: node --check render.mjs
+    startCommand: node render.mjs
+    healthCheckPath: /
+    autoDeployTrigger: "off"
+    envVars:
+      - key: NODE_VERSION
+        value: "24.24.0"
+      - key: HP2048_UPSTREAM
+        value: https://hp2048-online-api.hp2048-worker-release.workers.dev
