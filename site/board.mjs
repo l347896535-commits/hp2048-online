@@ -28,7 +28,7 @@ export function newBoard() {
     return { id, grid, score: 0, over: false, rng };
 }
 
-export function slide(game, direction) {
+export function slide(game, direction, mergedLevels) {
     const grid = game.grid.map(row => [...row]);
     const vertical = direction === 'up' || direction === 'down';
     const reverse = direction === 'right' || direction === 'down';
@@ -47,6 +47,7 @@ export function slide(game, direction) {
             } else {
                 const value = tiles[start] * 2;
                 for (let i = 1; i < count; i++) merged.push(value);
+                mergedLevels?.push(value);
                 score += value * (count - 1);
             }
             start = end;
@@ -57,8 +58,8 @@ export function slide(game, direction) {
     return { grid, score };
 }
 
-export function moveBoard(game, direction) {
-    const next = slide(game, direction);
+export function moveBoard(game, direction, mergedLevels) {
+    const next = slide(game, direction, mergedLevels);
     if (!next) return null;
     const rng = spawn(next.grid, game.rng ?? seed(game.id));
     return { id: game.id, ...next, over: !canMove(next.grid), rng };

@@ -523,7 +523,8 @@ class HarryPotterGame {
             this.online.move(direction);
             return;
         }
-        const next = slide(this, direction);
+        const mergedLevels = [];
+        const next = slide(this, direction, mergedLevels);
         if (!next) return;
         this.saveState();
         this.grid = next.grid;
@@ -531,7 +532,7 @@ class HarryPotterGame {
         this.addRandomTile();
         this.updateScore();
         this.render();
-        this.checkGameState();
+        this.checkGameState(mergedLevels);
         this.online?.changed();
     }
 
@@ -602,8 +603,6 @@ class HarryPotterGame {
         this.answers = story.answers;
         this.storyStage = stage;
         this.currentPath = stage === 'complete' && this.answers.filter(path => path === 'dark').length >= 2 ? 'dark' : 'light';
-        if (stage === 'question') this.showNextEvent();
-        if (stage === 'result') this.showResult(this.getChoice(this.answers[index]));
     }
 
     restorePractice(state, initialBest = 0) {
@@ -628,7 +627,7 @@ class HarryPotterGame {
         this.updateBoardControls(!canMove(this.grid));
     }
 
-    displayRank(data, restore) {
+    displayRank(data, restore, mergedLevels) {
         if (restore) {
             this.resetBoard();
             this.restoreStory(data.story);
@@ -639,13 +638,9 @@ class HarryPotterGame {
         this.updateScore();
         this.render();
         if (restore) {
-            if (!this.storyStage && this.grid.flat().some(value => value >= 1024)) {
-                this.startMagicEvents();
-                this.online.changed(true);
-            }
             this.updateBoardControls(data.game.over);
         } else {
-            this.checkGameState();
+            this.checkGameState(mergedLevels);
         }
     }
 
@@ -750,9 +745,13 @@ class HarryPotterGame {
         this.bestScoreElement.textContent = this.bestScore;
     }
 
-    checkGameState() {
-        const levels = [...new Set(this.grid.flat())].sort((a, b) => b - a);
-        if (!this.storyStage && levels.some(value => value >= 1024)) {
+    checkGameState(mergedLevels = []) {
+        const levels = [...new Set(mergedLevels)].sort((a, b) => b - a);
+        if (levels.length && this.storyStage === 'question') {
+            this.showNextEvent();
+        } else if (levels.length && this.storyStage === 'result') {
+            this.showResult(this.getChoice(this.answers[this.eventIndex]));
+        } else if (!this.storyStage && levels[0] >= 1024) {
             this.startMagicEvents();
             this.online?.changed(true);
         } else if (!this.isPaused) {

@@ -276,11 +276,12 @@ export class OnlineGame {
             this.status('请先存档，再继续走棋。');
             return;
         }
-        const game = moveBoard(this.rank.game, direction);
+        const mergedLevels = [];
+        const game = moveBoard(this.rank.game, direction, mergedLevels);
         if (!game) return;
         this.rankMoves += directions.indexOf(direction);
         this.rank = { ...this.rank, game };
-        this.game.displayRank(this.rank, false);
+        this.game.displayRank(this.rank, false, mergedLevels);
         this.changed();
         if (game.over) void this.finish();
     }
